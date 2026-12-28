@@ -1,6 +1,1 @@
-{
- "versionCode": 30,
- "versionName": "1.29",
- "apk": "daily-reports-player.apk",
- "notes": "New in 1.29: live refresh. While the app is open it re-checks the report list every minute, so a report published during the morning appears in place, like the web Daily page. The refresh is safe during playback: an unchanged queue is left alone, and a changed one re-maps around what is playing without losing your place."
-}
+{"apk":"daily-reports-player.apk","notes":"New in 1.35: This Day In History now sits right before News Summary in the report list (immediately after the Legislature Report), matching the Daily page order; the Mergers and Acquisitions Report stays right after the Banking News Summary.","versionCode":36,"versionName":"1.35"}

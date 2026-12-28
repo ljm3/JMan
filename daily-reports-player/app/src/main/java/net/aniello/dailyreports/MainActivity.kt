@@ -71,16 +71,31 @@ class MainActivity : Activity() {
         // page builder).
         private val REPORTS = listOf(
             "nightly-ops" to "Operations and Health Report",
-            "news-summary" to "News Summary",
+            "daily-changes" to "Daily Changes Report",
             "legislature" to "Legislature Report",
+            "this-day-in-history" to "This Day In History",
+            "news-summary" to "News Summary",
             "ai-news" to "AI News Summary",
             "dc-news" to "Data Center News Summary",
+            "ai-law-news" to "AI Law News",
+            "dc-law-news" to "Data Center Law News",
             "banking" to "Banking News Summary",
+            "m-and-a-report" to "Mergers and Acquisitions Report",
             "general-science" to "General Science News Summary",
-            "meta-muse" to "Meta Muse News Summary",
-            "ai-law-news" to "AI Law News (Weekly)",
-            "dc-law-news" to "Data Center Law News (Weekly)"
+            "meta-muse" to "Meta Muse News Summary"
         )
+
+        // Display name for a manifest prefix the REPORTS map does not
+        // name (Luddy, 2026-12-19): report titles are Title Case
+        // proper English in every display — hyphens belong only in
+        // the slug/URL/filename, never in a shown name — so an
+        // unknown prefix is title-cased from its words rather than
+        // shown raw. The prefix itself is unchanged and still keys
+        // the manifest lookup and the audio URL.
+        fun displayNameFor(prefix: String): String =
+            prefix.split('-')
+                .filter { it.isNotEmpty() }
+                .joinToString(" ") { w -> w.replaceFirstChar { c -> c.uppercase() } }
 
         private val BG = Color.parseColor("#0b0f16")
         private val PANEL = Color.parseColor("#121926")
@@ -125,6 +140,7 @@ class MainActivity : Activity() {
     private lateinit var statusLine: TextView
     private var seeking = false
     private var lastManifestFetchMs = 0L
+    private var lastManifestEntryCount = -1
     private var lastUpdateCheckMs = 0L
     private var lastPromptedVersionCode = 0
 
@@ -140,9 +156,17 @@ class MainActivity : Activity() {
     // and re-maps a changed one around the live position, so a
     // refresh never restarts or jumps what is playing. Quiet mode:
     // a failed background fetch changes nothing on screen.
+    // Self-heal (v1.33, 2026-12-03): the refresh also runs while the
+    // manifest is still null — before this, one transient failure of
+    // the initial launch fetch left the player empty for the whole
+    // session, because this loop and onResume both skipped the load
+    // whenever manifest == null. Now a failed launch fetch retries
+    // here within a minute and simply populates the list when it
+    // lands; the same loadManifest path applies it, so playback
+    // state is untouched.
     private val liveRefresh = object : Runnable {
         override fun run() {
-            if (manifest != null) loadManifest(quiet = true)
+            loadManifest(quiet = true)
             ui.postDelayed(this, LIVE_REFRESH_MS)
         }
     }
@@ -682,7 +706,7 @@ class MainActivity : Activity() {
         val keys = entries.keys()
         while (keys.hasNext()) {
             val k = keys.next()
-            if (ordered.none { it.first == k }) ordered.add(k to k)
+            if (ordered.none { it.first == k }) ordered.add(k to displayNameFor(k))
         }
         for (kind in listOf("Summary", "Full Text")) {
             for ((prefix, name) in ordered) {
@@ -741,9 +765,18 @@ class MainActivity : Activity() {
         // indexed into the stale, shorter queue — the Legislature row
         // played the Ops full report (Luddy, 2026-11-07).
         val items = tracks.map { t ->
+            // Lock-screen parity (Luddy, 2026-12-03): the tile shows
+            // each report's time — its duration, fmtTime(t.secs) —
+            // at the right of the row, so the media metadata carries
+            // the same time two ways: appended to the artist line
+            // (the text Android's lock screen / notification player
+            // renders under the title) and as the metadata duration,
+            // so the system's own total-time readout is the tile's
+            // exact value. In-app rows are unchanged.
             val meta = MediaMetadata.Builder()
                 .setTitle(t.label)
-                .setArtist("Daily Reports — ${prettyDate(date)}")
+                .setArtist("Daily Reports — ${prettyDate(date)} — ${fmtTime(t.secs)}")
+                .setDurationMs((t.secs * 1000).toLong())
             logoBytes?.let { meta.setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
             MediaItem.Builder()
                 .setUri(t.url)
@@ -891,7 +924,16 @@ class MainActivity : Activity() {
     // -------------------------------------------------------------- Manifest
 
     private fun fetchManifestJson(): JSONObject? {
-        val auth = Credentials.authHeader(this) ?: return null
+        // Diagnostics (v1.33, 2026-12-03): every failure cause goes
+        // to the Diag log. Before this, a failed fetch returned null
+        // in silence — the log simply stopped after "playback
+        // service created" and a launch failure was undiagnosable
+        // from the log Luddy sends.
+        val auth = Credentials.authHeader(this)
+        if (auth == null) {
+            Diag.phase(this, "manifest fetch failed: no stored credentials")
+            return null
+        }
         return try {
             val conn = URL(MANIFEST_URL).openConnection() as HttpURLConnection
             conn.setRequestProperty("Authorization", auth)
@@ -899,10 +941,15 @@ class MainActivity : Activity() {
             conn.setRequestProperty("Cache-Control", "no-cache")
             conn.connectTimeout = 15_000
             conn.readTimeout = 15_000
-            if (conn.responseCode != 200) return null
+            val code = conn.responseCode
+            if (code != 200) {
+                Diag.phase(this, "manifest fetch failed: HTTP $code")
+                return null
+            }
             val text = conn.inputStream.bufferedReader().readText()
             JSONObject(text)
         } catch (e: Exception) {
+            Diag.phase(this, "manifest fetch failed: ${e.javaClass.simpleName}: ${e.message ?: "no message"}")
             null
         }
     }
@@ -922,13 +969,23 @@ class MainActivity : Activity() {
                 manifest = json
                 val entries = json.optJSONObject("entries")
                 val all = mutableSetOf<String>()
+                var entryCount = 0
                 if (entries != null) {
                     val pk = entries.keys()
                     while (pk.hasNext()) {
                         val days = entries.getJSONObject(pk.next())
                         val dk = days.keys()
-                        while (dk.hasNext()) all.add(dk.next())
+                        while (dk.hasNext()) { all.add(dk.next()); entryCount++ }
                     }
+                }
+                // Diagnostics (v1.33, 2026-12-03): a success line in
+                // the Diag log whenever the loaded entry count
+                // changes — the initial load, a self-healed retry,
+                // and newly published reports all show; the routine
+                // per-minute refresh with nothing new stays quiet.
+                if (entryCount != lastManifestEntryCount) {
+                    lastManifestEntryCount = entryCount
+                    Diag.phase(this@MainActivity, "manifest loaded: $entryCount entries")
                 }
                 dates = all.sortedDescending()
                 val keepIdx = if (keepDate != null) dates.indexOf(keepDate) else -1
@@ -949,11 +1006,15 @@ class MainActivity : Activity() {
      * list was fetched once at first launch and never again while the
      * process lived — new reports published during the morning never
      * appeared until the app was force-stopped (Luddy, 2026-11-05).
+     * Since v1.33 (2026-12-03) this also retries a FAILED initial
+     * load: the manifest != null condition that used to gate this is
+     * gone, so a launch whose first fetch failed heals on the next
+     * resume (same 30-second throttle) instead of staying empty
+     * until a force-stop.
      */
     override fun onResume() {
         super.onResume()
-        if (manifest != null &&
-            System.currentTimeMillis() - lastManifestFetchMs > 30_000) {
+        if (System.currentTimeMillis() - lastManifestFetchMs > 30_000) {
             loadManifest()
         }
         ui.removeCallbacks(liveRefresh)

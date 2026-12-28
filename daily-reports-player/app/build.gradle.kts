@@ -18,8 +18,8 @@ android {
         applicationId = "net.aniello.dailyreports"
         minSdk = 26
         targetSdk = 34
-        versionCode = 30
-        versionName = "1.29"
+        versionCode = 36
+        versionName = "1.35"
     }
 
     signingConfigs {

@@ -557,3 +557,140 @@ Cloudflare tooling (cf.py r2-put).
   keys; live download verified byte-identical. Awaiting Luddy's
   on-device verification; the GitHub snapshot follows it (repo stands
   at v1.27 + will take 1.28 and 1.29 together once both verify).
+
+- **1.30 (versionCode 31)** — 2026-11-24. The built-in REPORTS name
+  list gains `"daily-changes" to "Daily Changes Report"` immediately
+  after the "nightly-ops" pair, so the Daily Changes Report (launched
+  2026-11-24, manifest play-order position 2) appears in the Player
+  under its proper name at its manifest position instead of last
+  under its raw slug. No other change. APK: 5,522,478 bytes, SHA-256
+  `b5e33bddadfb518a5c123f8433bf75f40bc1b944c21bb2062e1553bfa88e261b`,
+  same signing key as always; published to
+  software/daily-reports-player.apk with the version JSON at both R2
+  keys; live download verified byte-identical and the public version
+  JSON serves 31 / "1.30". Awaiting Luddy's on-device confirmation
+  that the Daily Changes Report shows second, properly named.
+- **1.31 (versionCode 32)** — 2026-11-27. Label fix at Luddy's
+  direction: AI Law News and Data Center Law News became daily
+  reports today (6:00 AM and 6:15 AM ET), so the built-in REPORTS
+  names drop their "(Weekly)" suffix — `"ai-law-news" to "AI Law
+  News"` and `"dc-law-news" to "Data Center Law News"`. No other
+  change. APK: 5,522,522 bytes, MD5
+  `c0314ca02f302f9bc5e4badcd6c43f07`, SHA-256
+  `e4ab569bb3319e1c7d726d5a5159a6920a04a2efedd494feb66de1f0164ea4bd`,
+  same signing key as always; published to
+  software/daily-reports-player.apk with the version JSON at both R2
+  keys; live download verified byte-identical and the public version
+  JSON serves 32 / "1.31". Awaiting Luddy's on-device confirmation.
+
+- **1.32 (versionCode 33)** — 2026-12-03. Lock-screen times parity
+  at Luddy's direction ("could we make the lock screen version also
+  include the times in the scroll and on the tile?"). The only time
+  the in-app scroll list / tiles show is each report's duration —
+  fmtTime(t.secs), M:SS, at the right of the row — and the media
+  metadata carried none of it (title = "Name — Summary/Full Text",
+  artist = "Daily Reports — <date>", AE logo artwork). The metadata
+  builder in ensurePlaylistLoaded now appends that same formatted
+  duration to the artist line — "Daily Reports — Thursday,
+  December 3, 2026 — 12:34" — the text line Android's lock screen
+  and notification player render under the title, and sets
+  MediaMetadata durationMs to the same value, so the system's own
+  total-time readout is the tile's exact number. No layout change
+  (no MATCH_PARENT risk), no in-app display change. APK: 5,522,762
+  bytes, MD5 `114d9ad0a377bfc6c06bbb1dde8facd8`, SHA-256
+  `87f67ce760a9df4b74cf8b1826af133e2f74ccedeaab1dde759a56ae2c4c276a`,
+  same signing key as always (apksigner SHA-256
+  3ee8cf8fdfeb49c9...ad3c); published to
+  software/daily-reports-player.apk with the version JSON at both
+  R2 keys; live download verified byte-identical and the public
+  version JSON serves 33 / "1.32". Awaiting Luddy's on-device
+  lock-screen check.
+
+- **1.33 (versionCode 34)** — 2026-12-03. Self-healing manifest
+  load + fetch diagnostics, at Luddy's approval after the v1.32
+  launch on his phone came up with an empty report list. Diagnosis:
+  the server side was verified healthy end to end (manifest valid
+  and complete, Worker route and dashboard auth intact); the fault
+  was in the app — fetchManifestJson swallowed every failure
+  (non-200 or network exception) into null and logged nothing, and
+  once the initial fetch failed the app never retried while open:
+  the 1-minute live refresh and onResume both refetched only
+  `if (manifest != null)`. One transient failure at launch left
+  the player permanently empty until a force-stop, and the Diag
+  log simply stopped after "playback service created". Exactly
+  two changes (MainActivity.kt, backups
+  MainActivity.kt.bak-2026-12-03-v133 and
+  build.gradle.kts.bak-2026-12-03-v133; diff verified to be only
+  these hunks plus the version bump): (1) the live refresh now
+  calls loadManifest(quiet = true) unconditionally and onResume
+  dropped its manifest != null gate (30-second throttle kept), so
+  a failed launch fetch heals within about a minute or on the
+  next resume and the list simply populates through the same
+  loadManifest path, playback state untouched; (2) fetchManifestJson
+  writes every failure cause to the Diag log ("manifest fetch
+  failed: no stored credentials" / "manifest fetch failed:
+  HTTP <code>" / "manifest fetch failed: <ExceptionClass>:
+  <message>"), and loadManifest logs "manifest loaded: N entries"
+  whenever the loaded entry count changes (initial load, heal,
+  and new reports; the routine no-change refresh stays quiet).
+  No layout changes; the v1.32 lock-screen duration metadata is
+  untouched (setDurationMs verified present in the DEX). APK:
+  5,522,858 bytes, MD5 `a22132a8648651f5363fd9790a2eaba4`,
+  SHA-256
+  `ec6f62b2324b5ff9670d7e54856db247fcba0cc948081c2781ea482c052cc580`,
+  same signing key as always (apksigner SHA-256
+  3ee8cf8fdfeb49c9...ad3c); published to
+  software/daily-reports-player.apk with the version JSON at both
+  R2 keys (etags = local MD5s); live download verified
+  byte-identical, the public version JSON serves 34 / "1.33", and
+  the software home page's Player tile injects "Version 1.33".
+  Awaiting Luddy's on-device self-heal check.
+
+- **1.34 (versionCode 35)** — 2026-12-19. Report-name display fix,
+  at Luddy's direction the same morning (report titles are Title
+  Case proper English in every display; hyphens only in
+  slugs/URLs/filenames). The built-in REPORTS name map was missing
+  the two newest reports, so any manifest prefix outside the map
+  fell through to the raw prefix in buildTracksFor and the list
+  showed "this-day-in-history" and "m-and-a-report" verbatim at
+  the end. Exactly three changes (MainActivity.kt, backups
+  MainActivity.kt.bak-2026-12-19-v134 and
+  build.gradle.kts.bak-2026-12-19-v134; diff verified to be only
+  these hunks plus the version bump): (1) REPORTS gained
+  "this-day-in-history" to "This Day In History" (third, right
+  after daily-changes, mirroring build_daily.py / the manifest
+  order) and "m-and-a-report" to "Mergers and Acquisitions
+  Report" (right after banking); (2) the unknown-prefix fallback
+  now derives a Title Case display name from the prefix
+  (displayNameFor: split on '-', capitalize each word, join with
+  spaces) instead of showing the raw slug — the prefix itself is
+  unchanged for the manifest lookup and audio URL; (3) no other
+  name derivation exists in the app (row labels and lock-screen
+  metadata both read Track.name, which buildTracksFor sets). No
+  layout changes. APK: 5,523,534 bytes, MD5
+  `41a97a145ee55b33d5a8831eb70c1494`, SHA-256
+  `42549498d7a60f8cff5eb01cb4f718126c52082337920c3ea8b4cca1b41dbbb5`,
+  same signing key as always (apksigner SHA-256
+  3ee8cf8fdfeb49c9...ad3c); published to
+  software/daily-reports-player.apk with the version JSON at both
+  R2 keys (etags = local MD5s); live download verified
+  byte-identical, the public version JSON serves 35 / "1.34",
+  and both new display names are present in the live APK's DEX.
+  Awaiting Luddy's on-device check.
+- **1.35 (versionCode 36)** — 2026-12-19. List-order alignment at
+  Luddy's direction: the built-in REPORTS fallback order now
+  matches the manifest "order" list exactly — "this-day-in-history"
+  moved to sit immediately after "legislature" and right before
+  "news-summary" (it previously sat third, ahead of both), and
+  "ai-law-news" / "dc-law-news" moved ahead of "banking" so the
+  whole list mirrors build_daily.py; "m-and-a-report" remains
+  immediately after "banking". No name, layout, or behavior
+  changes. APK: 5,523,538 bytes, MD5
+  `454fc8c9317786190e013fdfe0d298ba`, SHA-256
+  `9a567b8f9b1f2108d34e25f6f092571ab510ba7c0b15fb46dc098a9c736b8d55`,
+  same signing key as always (apksigner SHA-256
+  3ee8cf8fdfeb49c9...ad3c); published to
+  software/daily-reports-player.apk with the version JSON at both
+  R2 keys (etags = local MD5s); live download verified
+  byte-identical and the public version JSON serves 36 / "1.35".
+  Awaiting Luddy's on-device check.
