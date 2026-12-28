@@ -1,1 +1,1 @@
-{"apk": "media-manager.apk", "notes": "New in 1.19: Edit Photo replaces Rename Photo on the Photos tab - rename, orientation (rotate and flip), and crop in one place. Photos stored sideways now also display upright in the app.", "versionCode": 20, "versionName": "1.19"}
+{"versionCode": 38, "versionName": "1.37", "apk": "media-manager.apk", "notes": "Commute tab: saved routes get Front / Back / Alternate variant editing, same as the Commute page — per-variant stages and Find Cameras, and routes round-trip between the app, the Commute page, and the Update page."}

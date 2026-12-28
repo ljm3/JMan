@@ -8,6 +8,8 @@ import androidx.security.crypto.MasterKey
 
 /**
  * Stores the estate dashboard credentials in app-private storage only.
+ * Since v1.25 it also stores the separate ljm3.me media sign-in,
+ * which only the Shopping tab's /shopping/ calls use.
  *
  * Primary store: EncryptedSharedPreferences (Android Keystore master key).
  * Every access — creation AND reads/writes — is guarded: some devices
@@ -28,6 +30,13 @@ object Credentials {
     private const val KEY_FALLBACK = "fell_back_to_plain"
     private const val KEY_USER = "username"
     private const val KEY_PASS = "password"
+    // The ljm3.me MEDIA sign-in (v1.25): the shopping catalog and the
+    // Gift Registry sit behind the Worker's mediaGate, which checks
+    // the media pages' own username/password — a separate sign-in
+    // from the dashboard one above, set by Luddy through /media-setup.
+    // Stored in the same store, used only for /shopping/ calls.
+    private const val KEY_MEDIA_USER = "media_username"
+    private const val KEY_MEDIA_PASS = "media_password"
 
     @Volatile private var fellBack: Boolean? = null
 
@@ -82,14 +91,14 @@ object Credentials {
         return try { plainPrefs(context).getString(key, null) } catch (e: Exception) { null }
     }
 
-    private fun writeStrings(context: Context, user: String?, pass: String?) {
+    /** Applies string edits (null value = remove) to whichever store is live. */
+    private fun editStrings(context: Context, edits: Map<String, String?>) {
         if (!usePlain(context)) {
             val enc = encryptedPrefs(context)
             if (enc != null) {
                 try {
                     val ed = enc.edit()
-                    if (user == null) ed.remove(KEY_USER) else ed.putString(KEY_USER, user)
-                    if (pass == null) ed.remove(KEY_PASS) else ed.putString(KEY_PASS, pass)
+                    for ((k, v) in edits) if (v == null) ed.remove(k) else ed.putString(k, v)
                     ed.apply()
                     return
                 } catch (e: Exception) {
@@ -101,11 +110,13 @@ object Credentials {
         }
         try {
             val ed = plainPrefs(context).edit()
-            if (user == null) ed.remove(KEY_USER) else ed.putString(KEY_USER, user)
-            if (pass == null) ed.remove(KEY_PASS) else ed.putString(KEY_PASS, pass)
+            for ((k, v) in edits) if (v == null) ed.remove(k) else ed.putString(k, v)
             ed.apply()
         } catch (e: Exception) { /* nothing more we can do */ }
     }
+
+    private fun writeStrings(context: Context, user: String?, pass: String?) =
+        editStrings(context, mapOf(KEY_USER to user, KEY_PASS to pass))
 
     fun save(context: Context, username: String, password: String) =
         writeStrings(context, username, password)
@@ -117,7 +128,9 @@ object Credentials {
         !username(context).isNullOrEmpty() && !password(context).isNullOrEmpty()
 
     fun clear(context: Context) {
-        writeStrings(context, null, null)
+        editStrings(context, mapOf(
+            KEY_USER to null, KEY_PASS to null,
+            KEY_MEDIA_USER to null, KEY_MEDIA_PASS to null))
         try { plainPrefs(context).edit().clear().apply() } catch (e: Exception) { /* ignore */ }
     }
 
@@ -125,6 +138,29 @@ object Credentials {
     fun authHeader(context: Context): String? {
         val u = username(context)
         val p = password(context)
+        if (u.isNullOrEmpty() || p.isNullOrEmpty()) return null
+        val raw = "$u:$p".toByteArray(Charsets.UTF_8)
+        return "Basic " + Base64.encodeToString(raw, Base64.NO_WRAP)
+    }
+
+    // ------------------------------------------------------------ media sign-in (v1.25)
+
+    fun saveMedia(context: Context, username: String, password: String) =
+        editStrings(context, mapOf(KEY_MEDIA_USER to username, KEY_MEDIA_PASS to password))
+
+    fun mediaUsername(context: Context): String? = readString(context, KEY_MEDIA_USER)
+    fun mediaPassword(context: Context): String? = readString(context, KEY_MEDIA_PASS)
+
+    fun hasMediaCredentials(context: Context): Boolean =
+        !mediaUsername(context).isNullOrEmpty() && !mediaPassword(context).isNullOrEmpty()
+
+    fun clearMedia(context: Context) =
+        editStrings(context, mapOf(KEY_MEDIA_USER to null, KEY_MEDIA_PASS to null))
+
+    /** "Basic <base64(user:pass)>" for the MEDIA sign-in, or null. */
+    fun mediaAuthHeader(context: Context): String? {
+        val u = mediaUsername(context)
+        val p = mediaPassword(context)
         if (u.isNullOrEmpty() || p.isNullOrEmpty()) return null
         val raw = "$u:$p".toByteArray(Charsets.UTF_8)
         return "Basic " + Base64.encodeToString(raw, Base64.NO_WRAP)

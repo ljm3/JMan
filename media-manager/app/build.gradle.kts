@@ -18,8 +18,8 @@ android {
         applicationId = "net.aniello.mediamanager"
         minSdk = 26
         targetSdk = 34
-        versionCode = 20
-        versionName = "1.19"
+        versionCode = 38
+        versionName = "1.37"
     }
 
     signingConfigs {
