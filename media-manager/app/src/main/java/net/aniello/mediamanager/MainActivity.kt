@@ -4630,8 +4630,59 @@ class MainActivity : Activity() {
         col.addView(label("State", 13f, SUB))
         val stateF = field("State, e.g. Pennsylvania or PA")
         col.addView(stateF)
-        col.addView(label("The server derives the rest: coordinates, the NWS gridpoint, forecast office and zone, and the GOES East sector. Optional news feeds (the newspaper of record, the local TV affiliates) are verified live; the roster carries the sidebar news once two verify — with fewer, the locale's sidebar shows its weather alerts and the feeds read pending.", 12.5f, SUB)
+        col.addView(label("The server derives the rest: coordinates, the NWS gridpoint, forecast office and zone, the GOES East sector, and the NOAA Weather Radio transmitter and frequency from NOAA's county coverage (a listen block appears only when a stream for that exact transmitter verifies). News feeds: tap Find Feeds for the server's verified proposals for this city, or fill the manual fields — the roster carries the sidebar news once two verify, with fewer the locale's sidebar shows its weather alerts and the feeds read pending.", 12.5f, SUB)
             .apply { setPadding(0, dp(10), 0, dp(4)) })
+        val candRows = ArrayList<Triple<CheckBox, EditText, EditText>>()
+        val candBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val findNote = label("", 12.5f, SUB)
+        val findBtn = darkButton("Find Feeds for This City")
+        findBtn.setOnClickListener {
+            val city0 = cityF.text.toString().trim()
+            val state0 = stateF.text.toString().trim()
+            if (city0.isEmpty() || state0.isEmpty()) {
+                findNote.text = "Enter the city and state first, then find feeds."
+                return@setOnClickListener
+            }
+            findBtn.isEnabled = false
+            findNote.text = "Finding this city's local outlets and verifying their feeds…"
+            thread {
+                try {
+                    val res = Api.weatherDiscover(this, city0, state0)
+                    post {
+                        findBtn.isEnabled = true
+                        candBox.removeAllViews()
+                        candRows.clear()
+                        if (res.candidates.isEmpty()) {
+                            findNote.text = "No local outlets were found — the manual feed fields below still work."
+                        } else {
+                            findNote.text = "Tick the feeds to keep — names and URLs can be edited before adding."
+                            for (c in res.candidates) {
+                                val cbx = CheckBox(this).apply {
+                                    text = (if (c.role.isNotEmpty()) c.role + " — " else "") + c.label +
+                                        (if (c.verified) " (verified)"
+                                         else " (not verified" + (if (c.reason.isNotEmpty()) ": " + c.reason else "") + ")")
+                                    isChecked = c.verified
+                                    setTextColor(TEXT)
+                                }
+                                candBox.addView(cbx)
+                                val nm = field("Feed name"); nm.setText(c.label); candBox.addView(nm)
+                                val uu = field("Feed URL, https://…"); uu.setText(c.url); candBox.addView(uu)
+                                candRows.add(Triple(cbx, nm, uu))
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Diag.record(this, "weatherDiscover", e)
+                    post {
+                        findBtn.isEnabled = true
+                        findNote.text = "Feed discovery failed: " + (e.message ?: "unknown error") + " — the manual feed fields below still work."
+                    }
+                }
+            }
+        }
+        col.addView(findBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(6) })
+        col.addView(findNote)
+        col.addView(candBox)
         val feedFields = ArrayList<Pair<EditText, EditText>>()
         for (i in 1..3) {
             col.addView(label("Feed $i name", 13f, SUB))
@@ -4663,6 +4714,13 @@ class MainActivity : Activity() {
                     val u = url.text.toString().trim()
                     if (u.isNotEmpty()) feeds.add(Api.WxFeed(lab.text.toString().trim(), u))
                 }
+                for ((cbx, nm, uu) in candRows) {
+                    val u = uu.text.toString().trim()
+                    if (!cbx.isChecked || u.isEmpty()) continue
+                    if (feeds.any { it.url == u }) continue
+                    feeds.add(Api.WxFeed(nm.text.toString().trim(), u))
+                }
+                while (feeds.size > 6) feeds.removeAt(feeds.size - 1)
                 err.text = "Adding — deriving the locale and verifying any feeds…"
                 thread {
                     try {
@@ -4771,8 +4829,17 @@ class MainActivity : Activity() {
                         lines.add("News feeds: pending — the sidebar shows this locale's weather alerts until feeds are verified.")
                     }
                     if (loc.feedNotes.isNotEmpty()) lines.add("Feed checks: " + loc.feedNotes.joinToString("; "))
-                    lines.add(if (loc.radioLabel != null) loc.radioLabel + "."
-                              else "NOAA Weather Radio: not derived for this locale — no radio block is shown for it.")
+                    when {
+                        loc.radioLabel != null -> lines.add(loc.radioLabel + ".")
+                        loc.radioInfo != null -> {
+                            val ri = loc.radioInfo!!
+                            lines.add("NOAA Weather Radio: " + ri.callsign + " — " + ri.site + ", " + ri.frequency + " MHz" +
+                                (if (ri.same.isNotEmpty()) " (SAME " + ri.same + " for " + ri.county + " County)" else "") +
+                                (if (ri.streamUrl != null) " — a stream for this transmitter is verified; the listen block is on the Weather page."
+                                 else " — no verified online stream for this transmitter, so no radio block is shown for it."))
+                        }
+                        else -> lines.add("NOAA Weather Radio: not derived for this locale — no radio block is shown for it.")
+                    }
                     if (loc.archived) {
                         lines.add(if (loc.hasFrozen)
                             "Archived — the page shows its last collected weather" +

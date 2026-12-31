@@ -1008,6 +1008,23 @@ object Api {
     /** One news feed in a locale's roster. */
     data class WxFeed(val label: String, val url: String)
 
+    /** NOAA Weather Radio derivation stored on an added locale
+     *  (item 5, 2026-12-31): the transmitter covering the locale's
+     *  county, from NOAA's published county coverage. streamUrl is
+     *  set only when a stream for that exact transmitter verified
+     *  live; otherwise the locale shows transmitter + frequency
+     *  with the no-stream state and no radio block. */
+    data class WxRadioInfo(val callsign: String, val site: String,
+                           val frequency: String, val county: String,
+                           val same: String, val streamUrl: String?)
+
+    /** One candidate feed from POST /weather/api/locales/discover. */
+    data class WxCandidate(val label: String, val url: String, val site: String,
+                           val role: String, val verified: Boolean, val reason: String)
+
+    /** One discover response: verified-first candidates plus notes. */
+    data class WxDiscoverResult(val candidates: List<WxCandidate>, val notes: List<String>)
+
     /** One Weather page locale, as served by GET /weather/api/locales. */
     data class WxLocale(val key: String, val code: String, val label: String,
                         val city: String, val state: String,
@@ -1017,6 +1034,7 @@ object Api {
                         val zone: String, val office: String, val officeCity: String,
                         val goesSector: String, val goesName: String,
                         val radioLabel: String?,
+                        val radioStatus: String, val radioInfo: WxRadioInfo?,
                         val feeds: List<WxFeed>, val feedsStatus: String,
                         val feedNotes: List<String>,
                         val hasFrozen: Boolean, val frozenAt: String)
@@ -1037,6 +1055,12 @@ object Api {
         val na = o.optJSONArray("feedNotes")
         if (na != null) for (i in 0 until na.length()) notes.add(na.optString(i, ""))
         val radio = o.optJSONObject("radio")
+        val ri = o.optJSONObject("radioInfo")
+        val radioInfo = if (ri == null) null else WxRadioInfo(
+            ri.optString("callsign", ""), ri.optString("site", ""),
+            ri.optString("frequency", ""), ri.optString("county", ""),
+            ri.optString("same", ""),
+            ri.optString("streamUrl", "").ifEmpty { null })
         return WxLocale(
             o.optString("key", ""), o.optString("code", ""), o.optString("label", ""),
             o.optString("city", ""), o.optString("state", ""),
@@ -1046,6 +1070,7 @@ object Api {
             o.optString("zone", ""), o.optString("office", ""), o.optString("officeCity", ""),
             o.optString("goesSector", ""), o.optString("goesName", ""),
             radio?.optString("label", "")?.ifEmpty { null },
+            o.optString("radioStatus", ""), radioInfo,
             feeds, o.optString("feedsStatus", ""), notes,
             o.optBoolean("hasFrozen", false), o.optString("frozenAt", ""))
     }
@@ -1089,6 +1114,29 @@ object Api {
         val loc = r.optJSONObject("locale")
             ?: throw ApiException(200, "The server did not return the added locale.")
         return parseWxLocale(loc)
+    }
+
+    /** Feed discovery (POST /weather/api/locales/discover; item 5,
+     *  2026-12-31): the server proposes the place's local outlets —
+     *  paper of record, TV affiliate, second local outlet — each
+     *  verified with the add flow's standard. Runs only when the
+     *  dialog's Find Feeds button is tapped; nothing is saved. */
+    fun weatherDiscover(context: Context, city: String, state: String): WxDiscoverResult {
+        val payload = JSONObject().put("city", city).put("state", state).put("via", "media-manager")
+        val r = commuteOk(postJsonMedia2xx(context, "/weather/api/locales/discover", payload),
+            "The server did not return feed candidates.")
+        val arr = r.optJSONArray("candidates")
+        val out = ArrayList<WxCandidate>()
+        if (arr != null) for (i in 0 until arr.length()) {
+            val c = arr.getJSONObject(i)
+            out.add(WxCandidate(c.optString("label", ""), c.optString("url", ""),
+                c.optString("site", ""), c.optString("role", ""),
+                c.optBoolean("verified", false), c.optString("reason", "")))
+        }
+        val notes = ArrayList<String>()
+        val na = r.optJSONArray("notes")
+        if (na != null) for (i in 0 until na.length()) notes.add(na.optString(i, ""))
+        return WxDiscoverResult(out, notes)
     }
 
     /** Archives or restores an added locale (POST /weather/api/locales/archive). */
