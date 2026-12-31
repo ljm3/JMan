@@ -976,16 +976,134 @@ object Api {
             JSONObject().put("id", id)), "The server did not delete the route.")
     }
 
-    /** The cameras the server matches to these stages (POST /commute/api/match-cameras) — the form's Find Cameras preview. */
-    fun commuteMatchCameras(context: Context, stages: List<CommuteStage>): List<CommuteCamera> {
+    /** The cameras the server matches to these stages (POST /commute/api/match-cameras) — the form's Find Cameras preview.
+     *  Origin/destination ride along so the server can rank on-route cameras first (corridor ranking, 2026-12-28). */
+    fun commuteMatchCameras(context: Context, stages: List<CommuteStage>, origin: String, destination: String): List<CommuteCamera> {
         val sa = JSONArray()
         for (st in stages) sa.put(JSONObject().put("road", st.road).put("detail", st.detail))
         val r = commuteOk(postJsonMedia2xx(context, "/commute/api/match-cameras",
-            JSONObject().put("stages", sa)), "The server did not match cameras.")
+            JSONObject().put("stages", sa).put("origin", origin).put("destination", destination)), "The server did not match cameras.")
         val cameras = ArrayList<CommuteCamera>()
         val ca = r.optJSONArray("cameras") ?: return cameras
         for (i in 0 until ca.length()) cameras.add(parseCommuteCamera(ca.opt(i)))
         return cameras
+    }
+
+
+    // ------------------------------------------------------------ weather locales (v1.38)
+    // The LJM3 Weather page's locale management (Luddy, 2026-12-30):
+    // the /weather/api/* routes sit behind the same mediaGate as the
+    // commute routes, so every call here rides the MEDIA sign-in
+    // (media = true). The registry of record is R2
+    // weather/locales.json, which build_current.py renders the
+    // Weather page from; the Update page's Weather tab is this tab's
+    // twin and shows and does exactly the same things. The server
+    // derives a new locale's geocode, NWS gridpoint/office, and GOES
+    // sector at add time and verifies any supplied news feeds live
+    // (a roster verifies at two feeds; with fewer, the locale's
+    // sidebar shows its weather alerts and its feeds read pending).
+    // The two built-ins (Cumming, Pittston) come back flagged
+    // builtin and are fixed — never archived or deleted.
+
+    /** One news feed in a locale's roster. */
+    data class WxFeed(val label: String, val url: String)
+
+    /** One Weather page locale, as served by GET /weather/api/locales. */
+    data class WxLocale(val key: String, val code: String, val label: String,
+                        val city: String, val state: String,
+                        val builtin: Boolean, val archived: Boolean,
+                        val lat: Double, val lon: Double,
+                        val gridId: String, val gridX: Int, val gridY: Int,
+                        val zone: String, val office: String, val officeCity: String,
+                        val goesSector: String, val goesName: String,
+                        val radioLabel: String?,
+                        val feeds: List<WxFeed>, val feedsStatus: String,
+                        val feedNotes: List<String>,
+                        val hasFrozen: Boolean, val frozenAt: String)
+
+    /** One GET /weather/api/locales response: the registry plus the builder's build times and the refresh flag's state. */
+    data class WxLocalesResult(val locales: List<WxLocale>, val builtAt: String,
+                               val weatherUpdatedAt: String,
+                               val refreshRequestedAt: String?)
+
+    private fun parseWxLocale(o: JSONObject): WxLocale {
+        val feeds = ArrayList<WxFeed>()
+        val fa = o.optJSONArray("feeds")
+        if (fa != null) for (i in 0 until fa.length()) {
+            val f = fa.getJSONObject(i)
+            feeds.add(WxFeed(f.optString("label", ""), f.optString("url", "")))
+        }
+        val notes = ArrayList<String>()
+        val na = o.optJSONArray("feedNotes")
+        if (na != null) for (i in 0 until na.length()) notes.add(na.optString(i, ""))
+        val radio = o.optJSONObject("radio")
+        return WxLocale(
+            o.optString("key", ""), o.optString("code", ""), o.optString("label", ""),
+            o.optString("city", ""), o.optString("state", ""),
+            o.optBoolean("builtin", false), o.optBoolean("archived", false),
+            o.optDouble("lat", 0.0), o.optDouble("lon", 0.0),
+            o.optString("gridId", ""), o.optInt("gridX", 0), o.optInt("gridY", 0),
+            o.optString("zone", ""), o.optString("office", ""), o.optString("officeCity", ""),
+            o.optString("goesSector", ""), o.optString("goesName", ""),
+            radio?.optString("label", "")?.ifEmpty { null },
+            feeds, o.optString("feedsStatus", ""), notes,
+            o.optBoolean("hasFrozen", false), o.optString("frozenAt", ""))
+    }
+
+    private fun parseWxResult(r: JSONObject): WxLocalesResult {
+        val arr = r.optJSONArray("locales")
+        val out = ArrayList<WxLocale>()
+        if (arr != null) for (i in 0 until arr.length()) out.add(parseWxLocale(arr.getJSONObject(i)))
+        val refresh = r.optJSONObject("refresh")
+        val req = if (refresh != null && !refresh.isNull("requestedAt")) refresh.optString("requestedAt", "") else ""
+        return WxLocalesResult(out, r.optString("builtAt", ""),
+            r.optString("weatherUpdatedAt", ""), if (req.isEmpty()) null else req)
+    }
+
+    /** Every Weather locale plus build state. Throws ApiException(401) when the media sign-in is missing or wrong. */
+    fun weatherLocales(context: Context): WxLocalesResult {
+        val conn = connect(context, "$BASE/weather/api/locales", "GET", media = true)
+        val body = readBody(conn)
+        if (conn.responseCode != 200) {
+            val msg = try { JSONObject(body).optString("error") } catch (e: Exception) { "" }
+            throw ApiException(conn.responseCode, if (msg.isNotEmpty()) msg else "The server did not return the weather locales.")
+        }
+        return parseWxResult(commuteOk(JSONObject(body), "The server did not return the weather locales."))
+    }
+
+    /** Asks the builder for an out-of-cycle rebuild (POST /weather/api/refresh). Returns the request timestamp. */
+    fun weatherRefresh(context: Context): String {
+        val r = commuteOk(postJsonMedia2xx(context, "/weather/api/refresh", JSONObject()),
+            "The server did not record the refresh request.")
+        return r.optString("requestedAt", "")
+    }
+
+    /** Adds a locale (POST /weather/api/locales); the server derives and verifies. Returns the stored locale. */
+    fun weatherAddLocale(context: Context, city: String, state: String, feeds: List<WxFeed>): WxLocale {
+        val payload = JSONObject().put("city", city).put("state", state).put("via", "media-manager")
+        val arr = JSONArray()
+        for (f in feeds) arr.put(JSONObject().put("label", f.label).put("url", f.url))
+        payload.put("feeds", arr)
+        val r = commuteOk(postJsonMedia2xx(context, "/weather/api/locales", payload),
+            "The server did not add the locale.")
+        val loc = r.optJSONObject("locale")
+            ?: throw ApiException(200, "The server did not return the added locale.")
+        return parseWxLocale(loc)
+    }
+
+    /** Archives or restores an added locale (POST /weather/api/locales/archive). */
+    fun weatherArchive(context: Context, key: String, archived: Boolean): WxLocalesResult {
+        val r = commuteOk(postJsonMedia2xx(context, "/weather/api/locales/archive",
+            JSONObject().put("key", key).put("archived", archived)),
+            "The server did not change the locale.")
+        return parseWxResult(r)
+    }
+
+    /** Deletes an added locale (POST /weather/api/locales/delete). */
+    fun weatherDelete(context: Context, key: String): WxLocalesResult {
+        val r = commuteOk(postJsonMedia2xx(context, "/weather/api/locales/delete",
+            JSONObject().put("key", key)), "The server did not delete the locale.")
+        return parseWxResult(r)
     }
 
     // ------------------------------------------------------------ LJM3 Files repository (v1.33)

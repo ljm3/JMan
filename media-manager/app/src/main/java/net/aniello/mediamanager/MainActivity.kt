@@ -87,7 +87,12 @@ import kotlin.concurrent.thread
  * manages the LJM3 Commute page's saved routes (add, edit, delete,
  * Find Cameras preview) over the same media sign-in; the built-in
  * LJM3 Work Route (Front / Back / Alternate) shows as one fixed
- * entry. Self-update rides
+ * entry. A ninth tab (v1.38), Weather, sits between Commute and
+ * Travel and manages the LJM3 Weather page's locales (add with
+ * server-side derivation, archive, delete, Refresh Page Now) over
+ * the same media sign-in and the same /weather/api/ endpoints as
+ * the Update page's Weather tab; the two built-in locales
+ * (Cumming, Pittston) are fixed. Self-update rides
  * ljm3.me behind the sign-in first and software.aniello.net second,
  * like the other estate apps.
  */
@@ -203,6 +208,23 @@ class MainActivity : Activity() {
     private var commuteLoaded = false
     private var commuteRoutes: List<Api.CommuteRoute> = emptyList()
     private var commuteSelId: String? = null
+    // Weather tab state (v1.38): the Weather page's locales as last
+    // fetched from GET /weather/api/locales, plus the builder's
+    // build times and the refresh flag's requestedAt, so the tab
+    // can show the page's last update and a pending rebuild. Like
+    // Commute it rides the media sign-in.
+    private lateinit var tabWeather: Button
+    private lateinit var weatherPanel: LinearLayout
+    private lateinit var weatherSwipe: SwipeRefreshLayout
+    private lateinit var weatherRv: RecyclerView
+    private lateinit var weatherAdapter: WeatherAdapter
+    private lateinit var weatherRefreshPageBtn: Button
+    private var weatherShowArchived = false
+    private var weatherLoaded = false
+    private var weatherLocales: List<Api.WxLocale> = emptyList()
+    private var weatherBuiltAt: String = ""
+    private var weatherUpdatedAt: String = ""
+    private var weatherRefreshRequestedAt: String? = null
     // Files tab state (v1.33): the LJM3 Files repository
     // (ljm3.me/files, private R2 bucket ljm3-files), managed like
     // Shopping/Travel in its own panel with the shared actions row
@@ -666,6 +688,7 @@ class MainActivity : Activity() {
                 "links" -> refreshLinks()
                 "shopping" -> refreshShopping()
                 "commute" -> refreshCommute()
+                "weather" -> refreshWeather()
                 "travel" -> refreshTravel()
                 "files" -> refreshFiles()
                 else -> refresh(currentType, keepOrder = false)
@@ -683,7 +706,9 @@ class MainActivity : Activity() {
         // v1.34 (Luddy, 2026-12-14): eight tabs warrant two rows of
         // four — Photos / Videos / Audio / Links, then Shopping /
         // Commute / Travel / Files (Commute just before Travel, his
-        // placement) — so no label is squeezed. The buttons keep
+        // placement) — so no label is squeezed. v1.38: Weather joins
+        // the second row between Commute and Travel (five across),
+        // keeping the same placement order as the Update page. The buttons keep
         // the compact treatment the action row learned in v1.13
         // (single line, no min-width floor, tight horizontal
         // padding); at four to a row the size returns to 13sp, and
@@ -707,6 +732,7 @@ class MainActivity : Activity() {
         tabLinks = tabBtn("Links")
         tabShopping = tabBtn("Shopping")
         tabCommute = tabBtn("Commute")
+        tabWeather = tabBtn("Weather")
         tabTravel = tabBtn("Travel")
         tabFiles = tabBtn("Files")
         tabPhotos.setOnClickListener { switchTab("photos") }
@@ -715,6 +741,7 @@ class MainActivity : Activity() {
         tabLinks.setOnClickListener { switchTab("links") }
         tabShopping.setOnClickListener { switchTab("shopping") }
         tabCommute.setOnClickListener { switchTab("commute") }
+        tabWeather.setOnClickListener { switchTab("weather") }
         tabTravel.setOnClickListener { switchTab("travel") }
         tabFiles.setOnClickListener { switchTab("files") }
         fun tabRow(vararg btns: Button): LinearLayout {
@@ -727,7 +754,7 @@ class MainActivity : Activity() {
             return row
         }
         tabs.addView(tabRow(tabPhotos, tabVideos, tabAudio, tabLinks))
-        tabs.addView(tabRow(tabShopping, tabCommute, tabTravel, tabFiles),
+        tabs.addView(tabRow(tabShopping, tabCommute, tabWeather, tabTravel, tabFiles),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
         col.addView(tabs)
 
@@ -1141,6 +1168,65 @@ class MainActivity : Activity() {
         commutePanel.addView(commuteSwipe, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         col.addView(commutePanel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
+
+        // Weather panel (v1.38): the LJM3 Weather page's locale
+        // management, mirroring the Commute/Travel panels — a header
+        // row (label, Show Archived, Refresh) and an action row
+        // (Add Locale / Refresh Page Now), then the pull-to-refresh
+        // locale list. The shared action row and search field hide
+        // on this tab (updateTabs). No view inside these rows takes
+        // a MATCH_PARENT height — explicit dp heights, per the
+        // standing layout rule for weighted/pinned rows.
+        weatherPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val weatherHeadRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(2), dp(14), dp(6))
+        }
+        weatherHeadRow.addView(label("Weather locales", 14f, SUB),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        weatherHeadRow.addView(showArchivedCheckBox { checked ->
+            weatherShowArchived = checked
+            renderWeather()
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val weatherRefreshBtn = darkButton("Refresh").apply { textSize = 12.5f }
+        weatherRefreshBtn.setOnClickListener { refreshWeather() }
+        weatherHeadRow.addView(weatherRefreshBtn, LinearLayout.LayoutParams(dp(96), dp(38)))
+        weatherPanel.addView(weatherHeadRow)
+        val weatherActionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), 0, dp(14), dp(6))
+        }
+        val weatherAddBtn = goldButton("Add Locale")
+        weatherAddBtn.setOnClickListener {
+            if (!Credentials.hasMediaCredentials(this@MainActivity)) showMediaSignIn(null)
+            else showWeatherLocaleDialog()
+        }
+        weatherRefreshPageBtn = darkButton("Refresh Page Now")
+        weatherRefreshPageBtn.setOnClickListener { weatherRefreshPageNow() }
+        for (b in listOf(weatherAddBtn, weatherRefreshPageBtn)) {
+            styleActionBtnCompact(b)
+            weatherActionsRow.addView(b, LinearLayout.LayoutParams(0, dp(40), 1f))
+        }
+        weatherPanel.addView(weatherActionsRow)
+        weatherAdapter = WeatherAdapter()
+        weatherRv = RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(this@MainActivity)
+            this.adapter = this@MainActivity.weatherAdapter
+            setPadding(dp(14), dp(4), dp(14), dp(10))
+            clipToPadding = false
+        }
+        weatherSwipe = SwipeRefreshLayout(this).apply {
+            setOnRefreshListener { refreshWeather() }
+            addView(weatherRv)
+        }
+        weatherPanel.addView(weatherSwipe, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        col.addView(weatherPanel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
         // Travel panel (v1.30): the trip-document repository,
         // mirroring the Shopping panel's shape — a header row with
         // a Refresh button, then the swipe list. Each trip's header
@@ -1321,6 +1407,9 @@ class MainActivity : Activity() {
         if (type == "commute") {
             if (commuteLoaded) renderCommute() else refreshCommute()
         }
+        if (type == "weather") {
+            if (weatherLoaded) renderWeather() else refreshWeather()
+        }
         if (type == "travel") {
             if (travelLoaded) renderTravel() else refreshTravel()
         }
@@ -1357,6 +1446,8 @@ class MainActivity : Activity() {
         tabShopping.setTextColor(if (currentType == "shopping") Color.rgb(11, 15, 22) else TEXT)
         tabCommute.background = roundedBg(if (currentType == "commute") on else off)
         tabCommute.setTextColor(if (currentType == "commute") Color.rgb(11, 15, 22) else TEXT)
+        tabWeather.background = roundedBg(if (currentType == "weather") on else off)
+        tabWeather.setTextColor(if (currentType == "weather") Color.rgb(11, 15, 22) else TEXT)
         tabTravel.background = roundedBg(if (currentType == "travel") on else off)
         tabTravel.setTextColor(if (currentType == "travel") Color.rgb(11, 15, 22) else TEXT)
         tabFiles.background = roundedBg(if (currentType == "files") on else off)
@@ -1364,15 +1455,17 @@ class MainActivity : Activity() {
         val isLinks = currentType == "links"
         val isShopping = currentType == "shopping"
         val isCommute = currentType == "commute"
+        val isWeather = currentType == "weather"
         val isTravel = currentType == "travel"
         val isFiles = currentType == "files"
         // v1.25: the Shopping tab has no use for the shared action
         // row or search field — both hide, and its own panel shows.
         // v1.30: the Travel tab is the same. v1.34: Commute too.
-        actionsRow.visibility = if (isShopping || isCommute || isTravel || isFiles) View.GONE else View.VISIBLE
-        searchRowLayout.visibility = if (isShopping || isCommute || isTravel || isFiles) View.GONE else View.VISIBLE
+        actionsRow.visibility = if (isShopping || isCommute || isWeather || isTravel || isFiles) View.GONE else View.VISIBLE
+        searchRowLayout.visibility = if (isShopping || isCommute || isWeather || isTravel || isFiles) View.GONE else View.VISIBLE
         shopPanel.visibility = if (isShopping) View.VISIBLE else View.GONE
         commutePanel.visibility = if (isCommute) View.VISIBLE else View.GONE
+        weatherPanel.visibility = if (isWeather) View.VISIBLE else View.GONE
         travelPanel.visibility = if (isTravel) View.VISIBLE else View.GONE
         filesPanel.visibility = if (isFiles) View.VISIBLE else View.GONE
         addPhotoBtn.visibility = if (currentType == "photos") View.VISIBLE else View.GONE
@@ -1383,7 +1476,7 @@ class MainActivity : Activity() {
         // tabs it moves the checkbox-selected block, on Links it moves
         // the checkbox set (or the single selection, as before).
         moveLinkBtn.visibility = View.VISIBLE
-        swipe.visibility = if (isLinks || isShopping || isCommute || isTravel || isFiles) View.GONE else View.VISIBLE
+        swipe.visibility = if (isLinks || isShopping || isCommute || isWeather || isTravel || isFiles) View.GONE else View.VISIBLE
         linksRv.visibility = if (isLinks) View.VISIBLE else View.GONE
         renameBtn.text = if (isLinks) "Edit Link" else if (currentType == "photos") "Edit Photo" else "Rename ${kindName(currentType)}"
         styleActionBtns()
@@ -4018,7 +4111,8 @@ class MainActivity : Activity() {
                 try {
                     val results = ArrayList<Triple<String, List<Api.CommuteStage>, List<Api.CommuteCamera>>>()
                     for ((vid, st) in vs) {
-                        results.add(Triple(vid, st, Api.commuteMatchCameras(this, st)))
+                        results.add(Triple(vid, st, Api.commuteMatchCameras(this, st,
+                            originF.text.toString().trim(), destF.text.toString().trim())))
                     }
                     post {
                         if (!dlg.isShowing) return@post
@@ -4331,6 +4425,374 @@ class MainActivity : Activity() {
     // catalog. Deletion is permanent, so it confirms first, in
     // the confirmRemoveShopItem shape. The catalog and the saves
     // ride the MEDIA sign-in, like Shopping's.
+
+
+    // ------------------------------------------------------------ weather tab (v1.38)
+    // The LJM3 Weather page's locale management (Luddy, 2026-12-30),
+    // twin of the Update page's Weather tab: the same registry data,
+    // the same controls, the same /weather/api/* endpoints over the
+    // media sign-in. Refresh (header) reloads this list; Refresh
+    // Page Now writes the builder's refresh-request flag, which the
+    // 2-minute check job honors. Added locales carry per-card
+    // Archive/Delete (the Travel per-entry shape); the two built-ins
+    // are fixed.
+
+    private fun fmtWxTime(iso: String): String {
+        if (iso.isEmpty()) return ""
+        return try {
+            val d = java.time.Instant.parse(iso)
+            val f = java.time.format.DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy 'at' h:mm a 'ET'", java.util.Locale.US)
+            f.format(d.atZone(java.time.ZoneId.of("America/New_York")))
+        } catch (e: Exception) { "" }
+    }
+
+    private fun weatherRefreshPending(): Boolean {
+        val req = weatherRefreshRequestedAt ?: return false
+        if (weatherBuiltAt.isEmpty()) return true
+        return try {
+            java.time.Instant.parse(req) > java.time.Instant.parse(weatherBuiltAt)
+        } catch (e: Exception) { false }
+    }
+
+    private fun weatherStatusText(): String {
+        val active = weatherLocales.filter { !it.archived }
+        val arch = weatherLocales.size - active.size
+        var s = "${active.size} ${if (active.size == 1) "locale" else "locales"}"
+        if (arch > 0) s += " · $arch archived ${if (arch == 1) "locale" else "locales"}"
+        val upd = fmtWxTime(weatherUpdatedAt)
+        if (upd.isNotEmpty()) s += " — the Weather page was last updated $upd."
+        if (weatherRefreshPending()) s += " A page rebuild is requested and lands within about two minutes."
+        return s
+    }
+
+    private fun refreshWeather() {
+        if (!Credentials.hasMediaCredentials(this)) {
+            weatherSwipe.isRefreshing = false
+            setStatus("Weather uses the ljm3.me media sign-in.", "weather")
+            if (currentType == "weather") {
+                renderWeather()
+                showMediaSignIn(null)
+            }
+            return
+        }
+        setStatus("Loading the weather locales…", "weather")
+        thread {
+            try {
+                val res = Api.weatherLocales(this)
+                post {
+                    weatherLocales = res.locales
+                    weatherBuiltAt = res.builtAt
+                    weatherUpdatedAt = res.weatherUpdatedAt
+                    weatherRefreshRequestedAt = res.refreshRequestedAt
+                    weatherLoaded = true
+                    weatherSwipe.isRefreshing = false
+                    updateWeatherRefreshBtn()
+                    setStatus(weatherStatusText(), "weather")
+                    if (currentType == "weather") renderWeather()
+                }
+            } catch (e: Exception) {
+                Diag.record(this, "weatherLocales", e)
+                post {
+                    weatherSwipe.isRefreshing = false
+                    if (e is Api.ApiException && e.code == 401) {
+                        Credentials.clearMedia(this)
+                        weatherLoaded = false
+                        setStatus("The media sign-in was not accepted.", "weather")
+                        if (currentType == "weather") {
+                            renderWeather()
+                            showMediaSignIn("That media sign-in was not accepted — try again.")
+                        }
+                    } else {
+                        setStatus("Could not load the weather locales: ${e.message}", "weather")
+                        if (currentType == "weather") renderWeather()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun updateWeatherRefreshBtn() {
+        if (::weatherRefreshPageBtn.isInitialized) {
+            val pending = weatherRefreshPending()
+            weatherRefreshPageBtn.text = if (pending) "Refresh Requested…" else "Refresh Page Now"
+            weatherRefreshPageBtn.isEnabled = !pending
+            weatherRefreshPageBtn.alpha = if (pending) 0.45f else 1f
+        }
+    }
+
+    private fun weatherRefreshPageNow() {
+        if (!Credentials.hasMediaCredentials(this)) { showMediaSignIn(null); return }
+        setStatus("Requesting a Weather page rebuild…", "weather")
+        thread {
+            try {
+                val at = Api.weatherRefresh(this)
+                post {
+                    weatherRefreshRequestedAt = if (at.isNotEmpty()) at
+                        else java.time.Instant.now().toString()
+                    updateWeatherRefreshBtn()
+                    setStatus("Rebuild requested — the builder picks it up within about two minutes.", "weather")
+                }
+            } catch (e: Exception) {
+                Diag.record(this, "weatherRefresh", e)
+                post { setStatus("Refresh request failed: ${e.message}", "weather") }
+            }
+        }
+    }
+
+    /** One row of the Weather RecyclerView: a locale card or a message line. */
+    sealed class WeatherRow {
+        data class LocaleCard(val loc: Api.WxLocale) : WeatherRow()
+        data class Message(val text: String) : WeatherRow()
+    }
+
+    private fun visibleWeatherRows(): MutableList<WeatherRow> {
+        if (!weatherLoaded) {
+            return mutableListOf(WeatherRow.Message(
+                if (Credentials.hasMediaCredentials(this)) "Loading the weather locales…"
+                else "Sign in with the media sign-in to see the Weather page's locales and add new ones."))
+        }
+        val rows = ArrayList<WeatherRow>()
+        for (loc in weatherLocales) {
+            if (loc.archived && !weatherShowArchived) continue
+            rows.add(WeatherRow.LocaleCard(loc))
+        }
+        if (rows.isEmpty()) rows.add(WeatherRow.Message(
+            if (weatherLocales.any { it.archived })
+                "No active locales — turn on Show Archived to see the archived ones."
+            else "No locales."))
+        return rows
+    }
+
+    private fun renderWeather() {
+        if (::weatherAdapter.isInitialized) {
+            weatherAdapter.rows = visibleWeatherRows()
+            weatherAdapter.notifyDataSetChanged()
+        }
+    }
+
+    private fun setWeatherLocaleArchived(loc: Api.WxLocale, archived: Boolean) {
+        thread {
+            try {
+                val res = Api.weatherArchive(this, loc.key, archived)
+                post {
+                    weatherLocales = res.locales
+                    setStatus((if (archived) "Locale archived: " else "Locale restored: ") +
+                        loc.label + " — it takes effect at the next build.", "weather")
+                    renderWeather()
+                }
+            } catch (e: Exception) {
+                Diag.record(this, "weatherArchive", e)
+                post {
+                    setStatus("Archive change failed: ${e.message}", "weather")
+                    if (e is Api.ApiException && e.code == 401) {
+                        Credentials.clearMedia(this@MainActivity)
+                        showMediaSignIn("That media sign-in was not accepted — try again.")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun confirmDeleteWeatherLocale(loc: Api.WxLocale) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete this locale?")
+            .setMessage("“${loc.label}” will be removed from the locale registry and from the Weather page at the next build. This cannot be undone from here.")
+            .setPositiveButton("Delete") { _, _ ->
+                thread {
+                    try {
+                        val res = Api.weatherDelete(this, loc.key)
+                        post {
+                            weatherLocales = res.locales
+                            setStatus("Locale deleted: ${loc.label}.", "weather")
+                            renderWeather()
+                        }
+                    } catch (e: Exception) {
+                        Diag.record(this, "weatherDelete", e)
+                        post { setStatus("Delete failed: ${e.message}", "weather") }
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showWeatherLocaleDialog() {
+        if (!Credentials.hasMediaCredentials(this)) { showMediaSignIn(null); return }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        col.addView(label("The locale joins the Weather page's dropdown at the next build — Refresh Page Now makes it the next build.", 13f, SUB)
+            .apply { setPadding(0, 0, 0, dp(8)) })
+        col.addView(label("City", 13f, SUB))
+        val cityF = field("City, e.g. State College")
+        col.addView(cityF)
+        col.addView(label("State", 13f, SUB))
+        val stateF = field("State, e.g. Pennsylvania or PA")
+        col.addView(stateF)
+        col.addView(label("The server derives the rest: coordinates, the NWS gridpoint, forecast office and zone, and the GOES East sector. Optional news feeds (the newspaper of record, the local TV affiliates) are verified live; the roster carries the sidebar news once two verify — with fewer, the locale's sidebar shows its weather alerts and the feeds read pending.", 12.5f, SUB)
+            .apply { setPadding(0, dp(10), 0, dp(4)) })
+        val feedFields = ArrayList<Pair<EditText, EditText>>()
+        for (i in 1..3) {
+            col.addView(label("Feed $i name", 13f, SUB))
+            val lab = field("Feed $i name, e.g. Centre Daily Times")
+            col.addView(lab)
+            col.addView(label("Feed $i URL", 13f, SUB))
+            val url = field("Feed $i URL, https://…")
+            col.addView(url)
+            feedFields.add(lab to url)
+        }
+        val err = label("", 13f, Color.rgb(255, 154, 138)).apply { setPadding(0, dp(8), 0, 0) }
+        val scroll = ScrollView(this).apply { addView(col) }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Add Locale")
+            .setView(scroll)
+            .setPositiveButton("Add Locale", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val city = cityF.text.toString().trim()
+                val state = stateF.text.toString().trim()
+                if (city.isEmpty() || state.isEmpty()) {
+                    err.text = "City and state are both required."
+                    return@setOnClickListener
+                }
+                val feeds = ArrayList<Api.WxFeed>()
+                for ((lab, url) in feedFields) {
+                    val u = url.text.toString().trim()
+                    if (u.isNotEmpty()) feeds.add(Api.WxFeed(lab.text.toString().trim(), u))
+                }
+                err.text = "Adding — deriving the locale and verifying any feeds…"
+                thread {
+                    try {
+                        val loc = Api.weatherAddLocale(this, city, state, feeds)
+                        post {
+                            dialog.dismiss()
+                            weatherLoaded = false
+                            refreshWeather()
+                            setStatus("Locale added: ${loc.label}" +
+                                (if (loc.feedsStatus == "verified") " — feeds verified."
+                                 else " — feeds pending; its sidebar shows weather alerts.") +
+                                " It appears on the Weather page at the next build.", "weather")
+                        }
+                    } catch (e: Exception) {
+                        Diag.record(this, "weatherAddLocale", e)
+                        post { err.text = "Add failed: ${e.message}" }
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    inner class WeatherAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        var rows: MutableList<WeatherRow> = ArrayList()
+
+        inner class LocaleHolder(v: View) : RecyclerView.ViewHolder(v) {
+            val name: TextView = v.findViewById(71)
+            val sub: TextView = v.findViewById(72)
+            val archiveBtn: Button = v.findViewById(73)
+            val deleteBtn: Button = v.findViewById(74)
+        }
+
+        inner class MessageHolder(v: View) : RecyclerView.ViewHolder(v) {
+            val text: TextView = v as TextView
+        }
+
+        override fun getItemViewType(position: Int): Int = when (rows[position]) {
+            is WeatherRow.LocaleCard -> 0
+            is WeatherRow.Message -> 1
+        }
+
+        override fun getItemCount(): Int = rows.size
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            return when (viewType) {
+                0 -> {
+                    // A locale card: name and detail lines stacked,
+                    // then the per-card Archive/Delete row with
+                    // explicit dp heights, like every control in a
+                    // weighted/pinned row.
+                    val card = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(0, dp(12), 0, dp(6))
+                        layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    }
+                    card.addView(TextView(this@MainActivity).apply {
+                        id = 71; textSize = 15f; setTextColor(TEXT)
+                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    card.addView(TextView(this@MainActivity).apply {
+                        id = 72; textSize = 12.5f; setTextColor(SUB)
+                        setPadding(0, dp(2), 0, 0)
+                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    val btns = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, dp(8), 0, 0)
+                    }
+                    val arch = darkButton("Archive").apply { id = 73; textSize = 12.5f }
+                    btns.addView(arch, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)))
+                    val del = darkButton("Delete").apply { id = 74; textSize = 12.5f }
+                    btns.addView(del, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38))
+                        .apply { marginStart = dp(6) })
+                    card.addView(btns, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    LocaleHolder(card)
+                }
+                else -> MessageHolder(TextView(this@MainActivity).apply {
+                    textSize = 13.5f; setTextColor(SUB)
+                    setPadding(0, dp(8), 0, dp(8))
+                    layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                })
+            }
+        }
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            when (val row = rows[position]) {
+                is WeatherRow.LocaleCard -> {
+                    val h = holder as LocaleHolder
+                    val loc = row.loc
+                    h.itemView.alpha = if (loc.archived) 0.65f else 1f
+                    h.name.setTextColor(if (loc.archived) SUB else TEXT)
+                    h.name.text = loc.label + when {
+                        loc.builtin && loc.archived -> " · Built-in · Archived"
+                        loc.builtin -> " · Built-in"
+                        loc.archived -> " · Archived"
+                        else -> ""
+                    }
+                    val lines = ArrayList<String>()
+                    lines.add("NWS ${loc.officeCity} (${loc.office}) · Grid ${loc.gridId}/${loc.gridX},${loc.gridY} · Zone ${loc.zone} · GOES ${loc.goesName} (${loc.goesSector}) · ${loc.lat}, ${loc.lon}")
+                    if (loc.feedsStatus == "verified" && loc.feeds.isNotEmpty()) {
+                        lines.add("News feeds: " + loc.feeds.joinToString(", ") { it.label } + ".")
+                    } else if (loc.feeds.isNotEmpty()) {
+                        lines.add("News feeds: pending — " + loc.feeds.joinToString(", ") { it.label } +
+                            " verified so far; the sidebar shows this locale's weather alerts until the roster verifies at two feeds.")
+                    } else {
+                        lines.add("News feeds: pending — the sidebar shows this locale's weather alerts until feeds are verified.")
+                    }
+                    if (loc.feedNotes.isNotEmpty()) lines.add("Feed checks: " + loc.feedNotes.joinToString("; "))
+                    lines.add(if (loc.radioLabel != null) loc.radioLabel + "."
+                              else "NOAA Weather Radio: not derived for this locale — no radio block is shown for it.")
+                    if (loc.archived) {
+                        lines.add(if (loc.hasFrozen)
+                            "Archived — the page shows its last collected weather" +
+                                (if (loc.frozenAt.isNotEmpty()) ", from ${fmtWxTime(loc.frozenAt)}" else "") + "."
+                        else "Archived — no collected weather was captured before it was archived.")
+                    }
+                    h.sub.text = lines.joinToString("\n")
+                    val showBtns = !loc.builtin
+                    h.archiveBtn.visibility = if (showBtns) View.VISIBLE else View.GONE
+                    h.deleteBtn.visibility = if (showBtns) View.VISIBLE else View.GONE
+                    h.archiveBtn.text = if (loc.archived) "Restore" else "Archive"
+                    h.archiveBtn.setOnClickListener { setWeatherLocaleArchived(loc, !loc.archived) }
+                    h.deleteBtn.setOnClickListener { confirmDeleteWeatherLocale(loc) }
+                }
+                is WeatherRow.Message -> {
+                    (holder as MessageHolder).text.text = row.text
+                }
+            }
+        }
+    }
 
     private fun refreshTravel() {
         if (!Credentials.hasMediaCredentials(this)) {
