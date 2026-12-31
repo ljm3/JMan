@@ -71,6 +71,7 @@ class MainActivity : Activity() {
         // page builder).
         private val REPORTS = listOf(
             "nightly-ops" to "Operations and Health Report",
+            "bill-of-materials" to "Bill of Materials Report",
             "daily-changes" to "Daily Changes Report",
             "legislature" to "Legislature Report",
             "this-day-in-history" to "This Day In History",

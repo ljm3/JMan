@@ -694,3 +694,24 @@ Cloudflare tooling (cf.py r2-put).
   R2 keys (etags = local MD5s); live download verified
   byte-identical and the public version JSON serves 36 / "1.35".
   Awaiting Luddy's on-device check.
+- **1.36 (versionCode 37)** — 2026-12-31. Bill of Materials Report
+  ordering fix: the "bill-of-materials" entry that was added to the
+  built-in REPORTS list on 2026-12-31 (immediately after
+  "nightly-ops" / Operations and Health Report) is now actually
+  built and shipped. In 1.35 the slug was unknown to the app, so
+  the manifest-entries fallback appended it at the END of the list
+  under the title-cased name "Bill Of Materials"; the server side
+  was already correct (live manifest "order" has it second, D1
+  reports.sort_order = 1). No other order, name, layout, or
+  behavior changes. APK: 5,523,226 bytes, MD5
+  `ce11d884e69908af7dbbb4165cbfa9e9`, SHA-256
+  `8117a8810f71a5de747dc0f2523280ca88917936a93d95b0fb005893a986946f`,
+  same signing key as always (apksigner SHA-256
+  3ee8cf8fdfeb49c9...ad3c); published to
+  software/daily-reports-player.apk with the version JSON at both
+  R2 keys (etags = local MD5s); live download verified
+  byte-identical and the public version JSON serves 37 / "1.36".
+  The app's ordering logic replayed against the live manifest
+  renders: Operations and Health Report, Bill of Materials Report,
+  Daily Changes Report, Legislature Report, ... Awaiting Luddy's
+  on-device check (the app self-update prompt offers 1.36).
